@@ -46,7 +46,7 @@
 ```
 longhorizon_status                          # 读数 + 明细（每条带来源档与凭据）
 longhorizon_open    title kind admission next [basis] [refs]   # 登记（admission 与 next 均必填）
-longhorizon_update  id [next|kind|refs|blockedBy|admission|basis]
+longhorizon_update  id [next|kind|refs|blockedBy|admission|basis|reason]
 longhorizon_close   id note                 # 关闭必须写理由
 ```
 

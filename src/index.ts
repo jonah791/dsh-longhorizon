@@ -19,6 +19,7 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import {
   closeItem,
+  diffItemFields,
   openItem,
   openItems,
   oldestOpen,
@@ -313,6 +314,12 @@ export function apply(ctx: Context, config: Config): void {
       basis: { type: 'string', description: '新的凭据（原话引用 / 推断链；传空串清空）' },
       refs: { type: 'array', description: '新的产物指针（整体替换）' },
       blockedBy: { type: 'string', description: '新的阻塞说明（传空串清空）' },
+      reason: {
+        type: 'string',
+        description: '这次改动的理由（写进 trace.jsonl，供未来的我核「为什么改」）。'
+          + '⚠ 改 kind / 换 next 的方向 / 清 blockedBy 时该填——不填就只剩结果，'
+          + '理由蒸发，而结果本身不会告诉你当时在权衡什么。',
+      },
     },
     output: {
       schema: {
@@ -338,17 +345,29 @@ export function apply(ctx: Context, config: Config): void {
       const refs = Array.isArray(args.refs) ? args.refs.filter((r): r is string => typeof r === 'string') : undefined
       const blockedBy = typeof args.blockedBy === 'string' ? args.blockedBy : undefined
       const admission = typeof args.admission === 'string' ? args.admission as Admission : undefined
-      const out = mutate('update', (l) => updateItem(l, id, {
-        next: typeof args.next === 'string' ? args.next : undefined,
-        kind: kind as Kind | undefined,
-        refs,
-        blockedBy,
-        admission,
-        basis: typeof args.basis === 'string' ? args.basis : undefined,
-      }, now()))
+      let before: Item | null = null
+      const out = mutate('update', (l) => {
+        before = l.items.find((it) => it.id === id) ?? null
+        return updateItem(l, id, {
+          next: typeof args.next === 'string' ? args.next : undefined,
+          kind: kind as Kind | undefined,
+          refs,
+          blockedBy,
+          admission,
+          basis: typeof args.basis === 'string' ? args.basis : undefined,
+        }, now())
+      })
       if (!out.ok) return { ok: false, line: '', note: '未更新：' + out.error }
-      appendTrace(home, { stage: 'update', ok: true, id })
-      return { ok: true, line: renderLine(out.ledger, now()), note: `已更新 ${id}` }
+      const after = out.ledger.items.find((it) => it.id === id) ?? null
+      const changed = diffItemFields(before, after)
+      const reason = typeof args.reason === 'string' && args.reason.trim() !== '' ? args.reason.trim() : null
+      appendTrace(home, { stage: 'update', ok: true, id, changed, reason })
+      const what = changed.length === 0 ? '没有字段真的变了' : '改了 ' + changed.join(' / ')
+      return {
+        ok: true,
+        line: renderLine(out.ledger, now()),
+        note: `已更新 ${id}（${what}）` + (reason === null ? '' : `\n理由：${reason}`),
+      }
     },
   })
 

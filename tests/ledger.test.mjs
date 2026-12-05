@@ -15,7 +15,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   emptyLedger, openItem, closeItem, updateItem, openItems, oldestOpen,
-  renderLine, renderStatus, normalizeLedger, nextId, ageDays,
+  renderLine, renderStatus, normalizeLedger, nextId, ageDays, diffItemFields,
 } from '../lib/ledger.js'
 
 const DAY = 86_400_000
@@ -367,4 +367,57 @@ test('对照组：blockedBy 为空的等待条目不带任何前缀（不因空�
   const s = renderStatus(r.ledger, T0)
   assert.doesNotMatch(s, /← 等：/)
   assert.doesNotMatch(s, /← 注：/)
+})
+
+// ───────────── trace 的 changed 字段（2026-12-05）─────────────
+// 判据：trace 要记「**真的变了**什么」，不是「调用方给了哪些参数」——给了但值相同等于没改。
+// 尸体样本：2026-12-05 想核自己 11:18 把 6 条 waiting 改成 issue 的理由，
+// trace.jsonl 里只有 at/stage/ok/id —— 改了什么、为什么改，一概查不出。
+// ⚠ 天花板：本组只测 diffItemFields（纯函数）。「index.ts 把它写进 trace 行」必须 mock ctx，
+// 本文件测不到——靠重启后实际 update 一次、读 trace.jsonl 核（那次核完要关这条）。
+test('diffItemFields：kind 变了 ⇒ 只报 kind', () => {
+  const l = withItems(1) // 建的是 kind=task、next='做第 0 件'
+  const before = openItems(l)[0]
+  const u = updateItem(l, before.id, { kind: 'issue' }, T0 + DAY)
+  assert.equal(u.ok, true)
+  const after = openItems(u.ledger)[0]
+  assert.deepEqual(diffItemFields(before, after), ['kind'])
+})
+
+test('diffItemFields：给了同值 ⇒ 空数组（证明是结果侧，不是「给了哪些参数」）', () => {
+  const l = withItems(1)
+  const before = openItems(l)[0]
+  const u = updateItem(l, before.id, { next: before.next, kind: before.kind }, T0 + DAY)
+  assert.equal(u.ok, true)
+  const after = openItems(u.ledger)[0]
+  assert.deepEqual(diffItemFields(before, after), [], '传了一模一样的值 ⇒ 没变就是没变')
+})
+
+test('diffItemFields：多处变更按固定顺序列出（顺序稳定才好 grep）', () => {
+  const l = withItems(1)
+  const before = openItems(l)[0]
+  const u = updateItem(l, before.id, {
+    kind: 'waiting', next: '等主人给表', blockedBy: '等表',
+  }, T0 + DAY)
+  assert.equal(u.ok, true)
+  const after = openItems(u.ledger)[0]
+  assert.deepEqual(diffItemFields(before, after), ['kind', 'next', 'blockedBy'])
+})
+
+test('diffItemFields：任一侧为 null ⇒ 空数组（不抛——trace 不能反噬主流程）', () => {
+  const l = withItems(1)
+  const it = openItems(l)[0]
+  assert.deepEqual(diffItemFields(null, it), [])
+  assert.deepEqual(diffItemFields(it, null), [])
+  assert.deepEqual(diffItemFields(null, null), [])
+})
+
+test('diffItemFields：updatedAt 不算变更（每改必变的字段记进来是噪音）', () => {
+  const l = withItems(1)
+  const before = openItems(l)[0]
+  const u = updateItem(l, before.id, { next: before.next }, T0 + 5 * DAY)
+  assert.equal(u.ok, true)
+  const after = openItems(u.ledger)[0]
+  assert.notEqual(after.updatedAt, before.updatedAt, '前置：updatedAt 确实变了')
+  assert.deepEqual(diffItemFields(before, after), [], '但它不该出现在 changed 里')
 })

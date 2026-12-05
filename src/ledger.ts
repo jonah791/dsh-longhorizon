@@ -315,6 +315,27 @@ export function updateItem(
   return { ok: true, ledger: { ...ledger, items } }
 }
 
+/**
+ * 对比改前 / 改后，返回**真的变了**的字段名（顺序固定）。
+ *
+ * 为什么需要它：`trace.jsonl` 原来只记 `stage/ok/id`——改判改了哪些字段、为什么改，
+ * 事后一概查不出（2026-12-05 想核自己 11:18 把 6 条 waiting 改成 issue 的理由，查不到）。
+ * ⚠ 只记「调用方给了哪些参数」不够：给了但值相同 = 没改，而未来的我要核的是「变了没有」。
+ * `updatedAt` 不在列表里——它每改必变，记进来等于噪音。
+ */
+const DIFFABLE_FIELDS = ['kind', 'next', 'blockedBy', 'admission', 'basis', 'refs', 'title'] as const
+
+export function diffItemFields(before: Item | null, after: Item | null): string[] {
+  if (before === null || after === null) return []
+  const a = before as unknown as Record<string, unknown>
+  const b = after as unknown as Record<string, unknown>
+  const out: string[] = []
+  for (const f of DIFFABLE_FIELDS) {
+    if (JSON.stringify(a[f] ?? null) !== JSON.stringify(b[f] ?? null)) out.push(f)
+  }
+  return out
+}
+
 /** 关闭一条未关闭项（`note` 必填：关闭理由与登记理由一样要留痕） */
 export function closeItem(ledger: Ledger, id: string, note: string, now: number): MutateResult {
   const idx = ledger.items.findIndex((it) => it.id === id)
