@@ -25,6 +25,7 @@ import {
   renderLine,
   renderStatus,
   updateItem,
+  type Admission,
   type Item,
   type Kind,
   type Ledger,
@@ -54,6 +55,9 @@ interface ItemView {
   next: string
   refs: string[]
   blockedBy: string
+  /** 来源档；'' = 未标注（P3 上线前的历史条目） */
+  admission: string
+  basis: string
   updatedAt: string
 }
 
@@ -66,6 +70,8 @@ function viewOf(item: Item, now: number): ItemView {
     next: item.next,
     refs: item.refs,
     blockedBy: item.blockedBy ?? '',
+    admission: item.admission ?? '',
+    basis: item.basis ?? '',
     updatedAt: new Date(item.updatedAt).toISOString(),
   }
 }
@@ -146,6 +152,8 @@ export function apply(ctx: Context, config: Config): void {
                 next: { type: 'string', required: true },
                 refs: { type: 'array', required: true, items: { type: 'string' } },
                 blockedBy: { type: 'string', required: true },
+                admission: { type: 'string', required: true },
+                basis: { type: 'string', required: true },
                 updatedAt: { type: 'string', required: true },
               },
             },
@@ -167,7 +175,9 @@ export function apply(ctx: Context, config: Config): void {
         const rows = v.entries.map((e) => {
           const wait = e.blockedBy !== '' ? ` ← 等：${e.blockedBy}` : ''
           const refs = e.refs.length > 0 ? `\n      refs: ${e.refs.join(' · ')}` : ''
-          return `  [${e.kind}] ${e.id}  ${e.ageDays}d  ${e.title}${wait}\n      下一步：${e.next}${refs}`
+          const adm = ` · 来源 ${e.admission === '' ? '未标注' : e.admission}`
+          const basis = e.basis !== '' ? `\n      凭据：${e.basis}` : ''
+          return `  [${e.kind}] ${e.id}  ${e.ageDays}d  ${e.title}${wait}${adm}\n      下一步：${e.next}${basis}${refs}`
         })
         return [{ type: 'text', text: [head, ...rows, v.note].join('\n') }]
       },
@@ -213,11 +223,23 @@ export function apply(ctx: Context, config: Config): void {
     name: 'longhorizon_open',
     description:
       '登记一条未完成项。kind：task（我能推的）/ waiting（等外部，须写 blockedBy）/ issue（已知问题）。'
+      + 'admission 必填＝这件事从哪来：explicit（主人原话交办，basis 填原话引用）/ '
+      + 'inferred（我从读数或既有方案推断，basis 填推断链）/ not-admitted（我自己找的理由、无外部来源，'
+      + '**不许建 task**——只许登记不许执行）。'
       + 'next 必填且必须是**下一步可执行动作**——写不出来说明还没想清，或它不该被登记。'
       + '同标题未关闭条目会被拒（防重复登记把读数灌水）。',
     parameters: {
       title: { type: 'string', description: '一句话说明（未完成的是什么）', required: true },
       kind: { type: 'string', description: 'task | waiting | issue', required: true },
+      admission: {
+        type: 'string',
+        description: '这件事从哪来：explicit / inferred / not-admitted（必填，无默认值——判断型字段禁默认值）',
+        required: true,
+      },
+      basis: {
+        type: 'string',
+        description: '凭据：explicit 填主人原话引用；inferred 填推断链（依据哪条读数、哪一步推的）。这两档必填，空则拒登记',
+      },
       next: { type: 'string', description: '下一步可执行动作（非空）', required: true },
       refs: { type: 'array', description: '产物指针：path:line / 工具名 / 会话 id（论文的 identity 判据）' },
       blockedBy: { type: 'string', description: 'kind=waiting 时：等谁 / 等什么' },
@@ -243,6 +265,14 @@ export function apply(ctx: Context, config: Config): void {
       if (!KINDS.includes(kind as Kind)) {
         return { ok: false, id: '', line: '', note: `kind 非法「${kind}」（应为 ${KINDS.join(' | ')}）——未登记。` }
       }
+      const admission = typeof args.admission === 'string' ? args.admission : ''
+      if (admission === '') {
+        return {
+          ok: false, id: '', line: '',
+          note: 'admission 必填——这件事从哪来必须自己判：explicit（主人原话，basis 填原话引用）/ '
+            + 'inferred（我从读数或既有方案推断，basis 填推断链）/ not-admitted（我自己找的理由，不许建 task）。未登记。',
+        }
+      }
       const refs = Array.isArray(args.refs) ? args.refs.filter((r): r is string => typeof r === 'string') : []
       const out = mutate('open', (l) => {
         const r = openItem(l, {
@@ -251,6 +281,8 @@ export function apply(ctx: Context, config: Config): void {
           next: String(args.next ?? ''),
           refs,
           blockedBy: typeof args.blockedBy === 'string' && args.blockedBy !== '' ? args.blockedBy : null,
+          admission: admission as Admission,
+          basis: typeof args.basis === 'string' && args.basis !== '' ? args.basis : null,
         }, now())
         return r.ok ? { ok: true, ledger: r.ledger, id: r.id } : r
       })
@@ -270,6 +302,11 @@ export function apply(ctx: Context, config: Config): void {
       id: { type: 'string', description: '条目 id（lh-xxxxxxxx）', required: true },
       next: { type: 'string', description: '新的下一步动作' },
       kind: { type: 'string', description: '新类别：task | waiting | issue' },
+      admission: {
+        type: 'string',
+        description: '改来源档（历史条目补标时用）：explicit / inferred / not-admitted',
+      },
+      basis: { type: 'string', description: '新的凭据（原话引用 / 推断链；传空串清空）' },
       refs: { type: 'array', description: '新的产物指针（整体替换）' },
       blockedBy: { type: 'string', description: '新的阻塞说明（传空串清空）' },
     },
@@ -296,11 +333,14 @@ export function apply(ctx: Context, config: Config): void {
       }
       const refs = Array.isArray(args.refs) ? args.refs.filter((r): r is string => typeof r === 'string') : undefined
       const blockedBy = typeof args.blockedBy === 'string' ? args.blockedBy : undefined
+      const admission = typeof args.admission === 'string' ? args.admission as Admission : undefined
       const out = mutate('update', (l) => updateItem(l, id, {
         next: typeof args.next === 'string' ? args.next : undefined,
         kind: kind as Kind | undefined,
         refs,
         blockedBy,
+        admission,
+        basis: typeof args.basis === 'string' ? args.basis : undefined,
       }, now()))
       if (!out.ok) return { ok: false, line: '', note: '未更新：' + out.error }
       appendTrace(home, { stage: 'update', ok: true, id })

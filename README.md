@@ -39,17 +39,34 @@
 | 四个工具 | `longhorizon_status` / `_open` / `_update` / `_close` | 决策归主体，插件只维护台账与读数 |
 | 每轮一行注入 | `【长时域】未完成 N · 可推 X · 等外部 Y · 问题 Z · 最老 Wd` | 提前收工（读数出现在执行路径上） |
 
-**三分层不是装饰**：`task`（我能推）/ `waiting`（等外部）/ `issue`（已知问题）。
-不分层时读数会退化成「永远有 N 条推不动」⇒ 被无视。
+**三分层不是装饰**：`task`（我能推）/ `waiting`（等外部）/ `issue`（已知问题）。不分层时读数会退化成「永远有 N 条推不动」⇒ 被无视。
 
 ## 用法
 
 ```
-longhorizon_status                          # 读数 + 明细
-longhorizon_open    title kind next [refs]  # 登记（next 必填，同标题未关闭会被拒）
-longhorizon_update  id [next|kind|refs|blockedBy]
+longhorizon_status                          # 读数 + 明细（每条带来源档与凭据）
+longhorizon_open    title kind admission next [basis] [refs]   # 登记（admission 与 next 均必填）
+longhorizon_update  id [next|kind|refs|blockedBy|admission|basis]
 longhorizon_close   id note                 # 关闭必须写理由
 ```
+
+## 来源档（`admission`，2026-11-29）
+
+`kind` 答「这件事的性质」，`admission` 答「**这件事从哪来**」——两者正交，任何组合都合法。
+
+| 档 | 判据 | 硬校验 |
+|---|---|---|
+| `explicit` | 主人直接交办 | `basis` 必须是原话引用，空则拒 |
+| `inferred` | 我从读数 / 方案 / 趋势推断 | `basis` 必须是推断链，空则拒 |
+| `not-admitted` | 我自己找的理由，无外部来源 | **不许建 `task`**（只许 `issue` / `waiting`） |
+
+**为什么要有它**：压缩后「这是主人要的」与「这是我自己想做的」在结构上没有区分，而前者一旦被当成后者用，我就把自己的推测当授权用了。三档把这件事变成一个**必须回答**的字段，而不是一件希望我自觉的纪律。
+
+**三条校验住在 `src/ledger.ts` 的 `checkAdmission`**：`openItem` 与 `updateItem` 共用，对**合并后的结果**判——所以把一条 `not-admitted` 的 issue 改成 task 同样会被拦，机制不能用一次 update 绕过。
+
+**`admission` 在工具层必填、在纯函数层可选**：结构只能挂在必经动作上。`openItem` 是被调用的积木；`longhorizon_open` 才是我每次登记必经的入口。纯函数层可选还有一个好处——P3 上线前写入的 264 条历史条目原样读成 `null`（未标注），升级不抹历史账。
+
+**不校验的**：`basis` 引的那句话是不是真原话，工具核不了。判据只能是「会话日志里能搜到 `user/message`」（`AGENTS.md` §1.5）——本机制只让它有地方落、有字段可查。
 
 ## 设计边界（诚实标注）
 
@@ -65,13 +82,12 @@ longhorizon_close   id note                 # 关闭必须写理由
 ```
 pnpm install     # 只装 typescript / @types（.npmrc 已关 auto-install-peers，防遮蔽宿主 link farm）
 pnpm build
-pnpm test        # 42 条
+pnpm test        # 52 条
 ```
 
-42 条判据里含 8 条**尸体样本**（空 next / 重复标题 / 空关闭理由 / 坏 JSON / 整库畸形 /
-id 碰撞 / 不可写路径 / 派生会话）与 4 组**对照组**（不是只喂坏样本）。
+52 条判据里含 8 条**尸体样本**（空 next / 重复标题 / 空关闭理由 / 坏 JSON / 整库畸形 / id 碰撞 / 不可写路径 / 派生会话）、4 组**对照组**（不是只喂坏样本），以及 10 条**来源档**用例（三条校验各一红样本 + 对照组 + update 绕过路径 + 老数据向后兼容）。
 
-尸体对照实测：把「拒绝空 next」护栏改坏 ⇒ **恰好红 1 条**（正是该护栏），恢复后 42/42 全绿。
+尸体对照实测：把「拒绝空 next」护栏改坏 ⇒ **恰好红 1 条**（正是该护栏），恢复后 42/42 全绿（2026-10-15 实测；2026-11-29 加来源档后为 52/52）。
 
 ## 快速开始
 
@@ -108,6 +124,7 @@ id 碰撞 / 不可写路径 / 派生会话）与 4 组**对照组**（不是只�
 ## 生效判据与回退
 
 **判据**：① 行为级——`longhorizon_status` 返回三层计数 + 明细；② **注入级**——后续请求尾部出现 `【长时域】…` 一行（去重键防刷屏）。
+
 **回退**：① `git revert` + 重建 + 预检重启；② patch 行 `disabled: true`；③ 台账是独立 JSON 文件，**停用不丢数据**。
 
 ## 相关文档

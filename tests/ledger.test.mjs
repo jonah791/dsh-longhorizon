@@ -218,3 +218,101 @@ test('renderStatus 空台账给「累计已关」而不是空白', () => {
   assert.match(s, /未完成 0/)
   assert.match(s, /累计已关 1/)
 })
+
+// ─────────────────── 来源档（P3，2026-11-29）───────────────────
+// 三条校验：explicit 必须有原话、inferred 必须有推断链、not-admitted 不许建 task。
+// 每组都配对照组——只喂坏样本的测试证明不了「好样本还能进」。
+// ⚠ 天花板（诚实标注）：本组证明**纯函数层有区分力**。工具入口的「admission 必填」
+// 这一层测不到（要 mock ctx），由活体验收 P3-1 / P3-2 覆盖。
+
+test('P3-1 正例：explicit + 原话引用 ⇒ 接受，凭据原样存下', () => {
+  const r = openItem(emptyLedger(), {
+    title: '执行期货量化建设文档', kind: 'task', next: '逐层交付',
+    admission: 'explicit', basis: '主人 2026-11-28 13:20：「执行豆包生成的期货量化建设文档」',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  const it = r.ledger.items[0]
+  assert.equal(it.admission, 'explicit')
+  assert.match(it.basis, /2026-11-28 13:20/)
+})
+
+test('P3-2 反例①：not-admitted 却建 task ⇒ 拒绝（只许登记不许执行）', () => {
+  const r = openItem(emptyLedger(), {
+    title: '我觉得该给记忆库加全文搜索', kind: 'task', next: '写实现',
+    admission: 'not-admitted', basis: '',
+  }, T0, rand)
+  assert.equal(r.ok, false)
+  assert.match(r.error, /not-admitted 不许建 task/)
+})
+
+test('P3-2 反例②（对照组）：同一件事改成 issue ⇒ 允许登记', () => {
+  const r = openItem(emptyLedger(), {
+    title: '我觉得该给记忆库加全文搜索', kind: 'issue', next: '先问主人要不要',
+    admission: 'not-admitted',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  assert.equal(r.ledger.items[0].admission, 'not-admitted')
+})
+
+test('explicit 无 basis ⇒ 拒绝（没有原话就只是推测）', () => {
+  const r = openItem(emptyLedger(), {
+    title: '某件事', kind: 'task', next: '做', admission: 'explicit',
+  }, T0, rand)
+  assert.equal(r.ok, false)
+  assert.match(r.error, /explicit 必须给 basis/)
+})
+
+test('inferred 无 basis ⇒ 拒绝（推断必须留链，否则与拍脑袋无法区分）', () => {
+  const r = openItem(emptyLedger(), {
+    title: '某件事', kind: 'task', next: '做', admission: 'inferred', basis: '   ',
+  }, T0, rand)
+  assert.equal(r.ok, false)
+  assert.match(r.error, /inferred 必须给 basis/)
+})
+
+test('对照组：inferred + 推断链 ⇒ 接受', () => {
+  const r = openItem(emptyLedger(), {
+    title: 'P3 待做', kind: 'task', next: '写两条样本',
+    admission: 'inferred',
+    basis: '方案 docs/plans/super-agent-改进方案-20261101.md §4.3 定了判据，台账 lh-b22a2049 记着待开工',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  assert.equal(r.ledger.items[0].admission, 'inferred')
+})
+
+test('不给 admission ⇒ 接受并存 null（P3 上线前的调用方不被打断）', () => {
+  const r = openItem(emptyLedger(), { title: '老路径', kind: 'task', next: '做' }, T0, rand)
+  assert.equal(r.ok, true)
+  assert.equal(r.ledger.items[0].admission, null)
+})
+
+test('绕过路径：update 把 not-admitted 的 issue 改成 task ⇒ 同样拒绝', () => {
+  const r = openItem(emptyLedger(), {
+    title: '我自己想的', kind: 'issue', next: '先问', admission: 'not-admitted',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  const id = r.ledger.items[0].id
+  const u = updateItem(r.ledger, id, { kind: 'task' }, T0 + DAY)
+  assert.equal(u.ok, false, '把 kind 改成 task 必须被拦——否则机制能用一次 update 绕过')
+  assert.match(u.error, /not-admitted 不许建 task/)
+})
+
+test('normalizeLedger：老条目缺 admission 读成 null 且不丢弃（升级不抹历史账）', () => {
+  const raw = {
+    items: [{ id: 'lh-0000aaaa', title: '旧账', kind: 'task', openedAt: T0, updatedAt: T0, next: '做' }],
+  }
+  const { ledger, dropped } = normalizeLedger(raw)
+  assert.equal(dropped, 0, '缺 admission 不是畸形')
+  assert.equal(ledger.items.length, 1)
+  assert.equal(ledger.items[0].admission, null)
+})
+
+test('renderStatus 明细带来源档与凭据', () => {
+  const r = openItem(emptyLedger(), {
+    title: '带档的条目', kind: 'task', next: '做',
+    admission: 'explicit', basis: '主人原话「照这个做」',
+  }, T0, rand)
+  const s = renderStatus(r.ledger, T0)
+  assert.match(s, /来源 explicit/)
+  assert.match(s, /凭据：主人原话/)
+})

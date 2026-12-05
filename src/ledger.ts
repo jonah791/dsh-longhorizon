@@ -12,10 +12,25 @@
  *
  * `next` 字段必填，且必须是**下一步可执行动作**——这是论文「局部完成 ≠ 全局交付」的对策：
  * 写不出下一步的条目，要么是我没想清，要么它该被关闭。
+ *
+ * `admission` 是**来源档**（2026-11-29 加，P3）：`kind` 答「这件事的性质」，`admission` 答
+ * 「这件事从哪来」——两者正交。设计见 `docs/plans/super-agent-改进方案-20261101.md` §4.6。
  */
 
 /** 条目类别：我能推的 / 等外部的 / 已知问题 */
 export type Kind = 'task' | 'waiting' | 'issue'
+
+/**
+ * 来源档——这件事从哪来。
+ *
+ * - `explicit`：主人直接交办的（`basis` 必须是原话引用）
+ * - `inferred`：我从读数 / 趋势 / 既有方案推断出来的（`basis` 必须是推断链）
+ * - `not-admitted`：我自己给自己找的理由，无任何外部来源（**不许建 task**）
+ *
+ * `null` = 未标注：P3 上线前登记的历史条目，结构上没有这个字段，无从追溯。
+ * 用 null 而不是补一个默认档——判断型字段禁默认值，替我猜来源等于伪造授权。
+ */
+export type Admission = 'explicit' | 'inferred' | 'not-admitted'
 
 /** 台账条目 */
 export interface Item {
@@ -30,6 +45,10 @@ export interface Item {
   refs: string[]
   /** kind=waiting 时：等谁 / 等什么 */
   blockedBy: string | null
+  /** 来源档；null = P3 上线前的历史条目（未标注，不是某个默认档） */
+  admission: Admission | null
+  /** 凭据：explicit 的原话引用 / inferred 的推断链；not-admitted 与 null 档可为 null */
+  basis: string | null
   closedAt: number | null
   closeNote: string | null
 }
@@ -43,6 +62,7 @@ export interface Ledger {
 export const LEDGER_VERSION = 1
 
 const KINDS: readonly Kind[] = ['task', 'waiting', 'issue']
+const ADMISSIONS: readonly Admission[] = ['explicit', 'inferred', 'not-admitted']
 const DAY_MS = 86_400_000
 
 /** 空台账 */
@@ -85,6 +105,9 @@ export function nextId(rand: () => number = Math.random): string {
  *
  * 形状固定——**不因类别缺失而变**：读数形状变化会逼我每次重新解析它，
  * 而它一天要出现几十次。空台账返回空串（调用方据此跳过注入）。
+ *
+ * ⚠ 不带来源档：这一行是「还剩几件、最老多久」的坐标，不是清单。
+ * 档位在 `renderStatus` 的明细里——那里有空间，这里没有。
  */
 export function renderLine(ledger: Ledger, now: number): string {
   const open = openItems(ledger)
@@ -94,6 +117,11 @@ export function renderLine(ledger: Ledger, now: number): string {
   const age = oldest === null ? 0 : oldest.days
   return `【长时域】未完成 ${open.length} · 可推 ${count('task')} · 等外部 ${count('waiting')}`
     + ` · 问题 ${count('issue')} · 最老 ${age.toFixed(1)}d`
+}
+
+/** 来源档的人读标签 */
+function admissionLabel(a: Admission | null): string {
+  return a === null ? '未标注' : a
 }
 
 /** 多行明细（工具用；`now` 决定条龄） */
@@ -107,9 +135,45 @@ export function renderStatus(ledger: Ledger, now: number): string {
     const age = ageDays(it, now).toFixed(1)
     const wait = it.blockedBy !== null && it.blockedBy !== '' ? ` ← 等：${it.blockedBy}` : ''
     const refs = it.refs.length > 0 ? `\n      refs: ${it.refs.join(' · ')}` : ''
-    return `  [${it.kind}] ${it.id}  ${age}d  ${it.title}${wait}\n      下一步：${it.next}${refs}`
+    const adm = ` · 来源 ${admissionLabel(it.admission)}`
+    const basis = it.basis !== null && it.basis !== '' ? `\n      凭据：${it.basis}` : ''
+    return `  [${it.kind}] ${it.id}  ${age}d  ${it.title}${wait}${adm}\n      下一步：${it.next}${basis}${refs}`
   })
   return `【长时域】未完成 ${open.length}（累计已关 ${closed}）\n${lines.join('\n')}`
+}
+
+/**
+ * 来源档的三条校验（open 与 update 共用，对**合并后的结果**判）。
+ *
+ * 为什么这三条要硬校验而不是靠我自觉：
+ * - `explicit` 没有原话 ⇒ 它其实是我的推测。「主人要的」与「我想做的」混在一起，
+ *   是我最容易犯的错（方案 §4.2 的原话：压缩后不可重建）。
+ * - `inferred` 没有推断链 ⇒ 与拍脑袋无法区分。
+ * - `not-admitted` 却是 `task` ⇒ 我自己找的理由要推进别人。**这是「只许登记不许执行」的全部内容。**
+ *
+ * 明确不校验的：`basis` 引的那句话**是不是真原话**——工具核不了，判据只能是
+ * 「会话日志里能搜到 `user/message`」（AGENTS.md §1.5）。本机制只让这件事有地方落、有字段可查。
+ */
+function checkAdmission(
+  admission: Admission | null,
+  kind: Kind,
+  basis: string | null,
+): string | null {
+  if (admission === null) return null
+  if (!ADMISSIONS.includes(admission)) {
+    return `admission 非法：${String(admission)}（应为 ${ADMISSIONS.join(' / ')}）`
+  }
+  const b = (basis ?? '').trim()
+  if (admission === 'explicit' && b === '') {
+    return 'admission=explicit 必须给 basis（原话引用）——没有原话就只是你的推测'
+  }
+  if (admission === 'inferred' && b === '') {
+    return 'admission=inferred 必须给 basis（推断链：依据哪条读数、哪一步推出来的）'
+  }
+  if (admission === 'not-admitted' && kind === 'task') {
+    return 'admission=not-admitted 不许建 task——我自己找的理由不该推进任何人；改 kind=issue 或 waiting'
+  }
+  return null
 }
 
 /** 登记结果 */
@@ -123,12 +187,21 @@ export type OpenResult =
  * 拒绝条件（fail-loud，不静默接受）：
  * - title / next 为空 —— `next` 空等于把「做完没有」交给未来的我猜
  * - kind 非法
+ * - `admission` 非法，或触发 `checkAdmission` 的三条之一
  * - 与**未关闭**条目标题完全相同 —— 防同一件事被登记两次（重复登记会让读数虚高，
  *   而虚高的读数与「永远推不动」一样会被无视）
  */
 export function openItem(
   ledger: Ledger,
-  input: { title: string; kind: Kind; next: string; refs?: string[]; blockedBy?: string | null },
+  input: {
+    title: string
+    kind: Kind
+    next: string
+    refs?: string[]
+    blockedBy?: string | null
+    admission?: Admission | null
+    basis?: string | null
+  },
   now: number,
   rand?: () => number,
 ): OpenResult {
@@ -139,6 +212,12 @@ export function openItem(
   if (!KINDS.includes(input.kind)) {
     return { ok: false, error: `kind 非法：${String(input.kind)}（应为 ${KINDS.join(' / ')}）` }
   }
+  // 本层**不强制** admission：它是被调用的积木，不是必经动作（结构只能挂在必经动作上）。
+  // 强制点在 `longhorizon_open` 工具入口——那里才是我每次登记必经的地方。
+  // 但一旦给了，就一定跑 checkAdmission 的三条 ⇒ 机制在这一层可单测，不必 mock 工具面。
+  const basis = input.basis ?? null
+  const admErr = checkAdmission(input.admission ?? null, input.kind, basis)
+  if (admErr !== null) return { ok: false, error: admErr }
   const dup = openItems(ledger).find((it) => it.title === title)
   if (dup !== undefined) {
     return { ok: false, error: `同标题条目未关闭：${dup.id}（改用 update 或先 close）` }
@@ -164,6 +243,8 @@ export function openItem(
     next,
     refs: input.refs ?? [],
     blockedBy: input.blockedBy ?? null,
+    admission: input.admission ?? null,
+    basis: basis !== null && basis.trim() !== '' ? basis.trim() : null,
     closedAt: null,
     closeNote: null,
   }
@@ -175,11 +256,25 @@ export type MutateResult =
   | { ok: true; ledger: Ledger }
   | { ok: false; error: string }
 
-/** 更新一条未关闭项（只改给到的字段；`next` 若给则不可为空） */
+/**
+ * 更新一条未关闭项（只改给到的字段；`next` 若给则不可为空）。
+ *
+ * ⚠ 来源档的校验对**合并后的结果**判，不是只看 patch：把一条 `not-admitted` 的 issue
+ * 改成 task 同样要拦——否则「只许登记不许执行」可以用一次 update 绕过去。
+ * 历史条目（admission=null）补标时走同一条校验。
+ */
 export function updateItem(
   ledger: Ledger,
   id: string,
-  patch: { title?: string; kind?: Kind; next?: string; refs?: string[]; blockedBy?: string | null },
+  patch: {
+    title?: string
+    kind?: Kind
+    next?: string
+    refs?: string[]
+    blockedBy?: string | null
+    admission?: Admission | null
+    basis?: string | null
+  },
   now: number,
 ): MutateResult {
   const idx = ledger.items.findIndex((it) => it.id === id)
@@ -193,13 +288,23 @@ export function updateItem(
   if (patch.kind !== undefined && !KINDS.includes(patch.kind)) {
     return { ok: false, error: `kind 非法：${String(patch.kind)}` }
   }
+  const nextKind = patch.kind ?? cur.kind
+  const nextAdmission: Admission | null =
+    patch.admission !== undefined ? patch.admission : cur.admission
+  const nextBasis: string | null = patch.basis !== undefined ? patch.basis : cur.basis
+  const admErr = checkAdmission(nextAdmission, nextKind, nextBasis)
+  if (admErr !== null) return { ok: false, error: admErr }
   const updated: Item = {
     ...cur,
     title: patch.title !== undefined ? patch.title.trim() : cur.title,
-    kind: patch.kind ?? cur.kind,
+    kind: nextKind,
     next: patch.next !== undefined ? patch.next.trim() : cur.next,
     refs: patch.refs ?? cur.refs,
     blockedBy: patch.blockedBy !== undefined ? patch.blockedBy : cur.blockedBy,
+    admission: nextAdmission,
+    basis: nextBasis !== undefined && nextBasis !== null && nextBasis.trim() !== ''
+      ? nextBasis.trim()
+      : null,
     updatedAt: now,
   }
   const items = [...ledger.items]
@@ -225,6 +330,9 @@ export function closeItem(ledger: Ledger, id: string, note: string, now: number)
  * 读盘容错：丢弃畸形条目而不是整库报错。
  *
  * 边界诚实：被丢弃的条目数由调用方（store 层）留证——静默丢弃等于伪造一个更干净的台账。
+ *
+ * ⚠ `admission` 缺失不是畸形：P3 上线前的条目结构上就没有这个字段 ⇒ 读成 `null`（未标注）。
+ * 把「老条目缺字段」判成畸形并丢弃，等于用一次升级抹掉 41 条历史账。
  */
 export function normalizeLedger(raw: unknown): { ledger: Ledger; dropped: number } {
   if (raw === null || typeof raw !== 'object') return { ledger: emptyLedger(), dropped: 0 }
@@ -247,6 +355,9 @@ export function normalizeLedger(raw: unknown): { ledger: Ledger; dropped: number
       dropped += 1
       continue
     }
+    const adm = e.admission
+    const admission: Admission | null =
+      typeof adm === 'string' && ADMISSIONS.includes(adm as Admission) ? (adm as Admission) : null
     items.push({
       id: e.id,
       title: e.title,
@@ -256,6 +367,8 @@ export function normalizeLedger(raw: unknown): { ledger: Ledger; dropped: number
       next: e.next,
       refs: Array.isArray(e.refs) ? e.refs.filter((r): r is string => typeof r === 'string') : [],
       blockedBy: typeof e.blockedBy === 'string' ? e.blockedBy : null,
+      admission,
+      basis: typeof e.basis === 'string' ? e.basis : null,
       closedAt: typeof e.closedAt === 'number' ? e.closedAt : null,
       closeNote: typeof e.closeNote === 'string' ? e.closeNote : null,
     })
