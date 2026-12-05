@@ -316,3 +316,55 @@ test('renderStatus 明细带来源档与凭据', () => {
   assert.match(s, /来源 explicit/)
   assert.match(s, /凭据：主人原话/)
 })
+
+// ───────────── blockedBy 的渲染前缀按 kind 区分（2026-12-05）─────────────
+// 判据：`blockedBy` 只在 kind=waiting 时才是「在等谁」；在 task/issue 上它是备注 / 约束。
+// 尸体样本：2026-12-05 直读 ledger.json 实测 9 条 kind≠waiting 带非空 blockedBy，
+// 一律渲染成「← 等：」⇒ kind=task 的条目在明细里读起来像阻塞（lh-3309ce2d 最典型：
+// kind=task + 「等主人给真实交易日表」，而它的 next 明写「先量」= 现在就能推）。
+// ⚠ 天花板：本组只测 renderStatus（纯函数）。index.ts 的工具 result render 是同一判据的第二份
+// 实现，但它需要 mock ctx，本文件测不到——那处靠重启后的实际读数核（两处都改了）。
+test('renderStatus：kind=waiting 的 blockedBy 渲染成「← 等：」', () => {
+  const r = openItem(emptyLedger(), {
+    title: '等外部的东西', kind: 'waiting', next: '等到了再做',
+    admission: 'inferred', basis: '测试用推断链',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  const u = updateItem(r.ledger, r.ledger.items[0].id, { blockedBy: '等主人重启 watch' }, T0)
+  assert.equal(u.ok, true)
+  assert.match(renderStatus(u.ledger, T0), /← 等：等主人重启 watch/)
+})
+
+test('renderStatus：kind=task 的 blockedBy 渲染成「← 注：」，绝不能是「← 等：」', () => {
+  const r = openItem(emptyLedger(), {
+    title: '我能推的东西', kind: 'task', next: '先量差异',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  const u = updateItem(r.ledger, r.ledger.items[0].id, { blockedBy: '真实交易日表缺失（约束，不是阻塞）' }, T0)
+  assert.equal(u.ok, true)
+  const s = renderStatus(u.ledger, T0)
+  assert.match(s, /← 注：真实交易日表缺失/)
+  assert.doesNotMatch(s, /← 等：/, '「我能推」的条目出现「← 等：」就会被读成阻塞')
+})
+
+test('renderStatus：kind=issue 的 blockedBy 也是「← 注：」', () => {
+  const r = openItem(emptyLedger(), {
+    title: '已知问题', kind: 'issue', next: '先看日志',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  const u = updateItem(r.ledger, r.ledger.items[0].id, { blockedBy: '已定调：不作阻塞' }, T0)
+  assert.equal(u.ok, true)
+  const s = renderStatus(u.ledger, T0)
+  assert.match(s, /← 注：已定调/)
+  assert.doesNotMatch(s, /← 等：/)
+})
+
+test('对照组：blockedBy 为空的等待条目不带任何前缀（不因空串渲染出「← 等：」）', () => {
+  const r = openItem(emptyLedger(), {
+    title: '没写清在等谁', kind: 'waiting', next: '补 blockedBy',
+  }, T0, rand)
+  assert.equal(r.ok, true)
+  const s = renderStatus(r.ledger, T0)
+  assert.doesNotMatch(s, /← 等：/)
+  assert.doesNotMatch(s, /← 注：/)
+})

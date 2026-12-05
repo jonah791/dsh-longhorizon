@@ -173,7 +173,11 @@ export function apply(ctx: Context, config: Config): void {
           ? `【长时域】未完成 0（累计已关 ${v.closed}）——台账干净`
           : v.line
         const rows = v.entries.map((e) => {
-          const wait = e.blockedBy !== '' ? ` ← 等：${e.blockedBy}` : ''
+          // `blockedBy` 只在 kind=waiting 时才是「在等谁」；task/issue 上它是备注/约束。
+          // 一律渲染成「← 等：」会让「我能推」的条目在明细里读起来像阻塞（2026-12-05 实测 9 条）。
+          const wait = e.blockedBy === ''
+            ? ''
+            : (e.kind === 'waiting' ? ` ← 等：${e.blockedBy}` : ` ← 注：${e.blockedBy}`)
           const refs = e.refs.length > 0 ? `\n      refs: ${e.refs.join(' · ')}` : ''
           const adm = ` · 来源 ${e.admission === '' ? '未标注' : e.admission}`
           const basis = e.basis !== '' ? `\n      凭据：${e.basis}` : ''

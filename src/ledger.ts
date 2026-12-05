@@ -133,7 +133,10 @@ export function renderStatus(ledger: Ledger, now: number): string {
   }
   const lines = open.map((it) => {
     const age = ageDays(it, now).toFixed(1)
-    const wait = it.blockedBy !== null && it.blockedBy !== '' ? ` ← 等：${it.blockedBy}` : ''
+    // 同 index.ts 的 render：`blockedBy` 只在 kind=waiting 时才是「在等谁」。
+    const wait = it.blockedBy === null || it.blockedBy === ''
+      ? ''
+      : (it.kind === 'waiting' ? ` ← 等：${it.blockedBy}` : ` ← 注：${it.blockedBy}`)
     const refs = it.refs.length > 0 ? `\n      refs: ${it.refs.join(' · ')}` : ''
     const adm = ` · 来源 ${admissionLabel(it.admission)}`
     const basis = it.basis !== null && it.basis !== '' ? `\n      凭据：${it.basis}` : ''
