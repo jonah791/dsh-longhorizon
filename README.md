@@ -11,7 +11,7 @@
 # dsh-longhorizon
 
 <p align="center">
-  <a href="https://github.com/jonah791/dsh-longhorizon"><img src="https://img.shields.io/badge/version-0.1.0-blue" alt="version"></a>
+  <a href="https://github.com/jonah791/dsh-longhorizon"><img src="https://img.shields.io/badge/version-0.1.1-blue" alt="version"></a>
   <img src="https://img.shields.io/badge/License-MIT-green" alt="license">
   <img src="https://img.shields.io/badge/TypeScript-3178C6" alt="TypeScript">
   <img src="https://img.shields.io/badge/tests-42%20passed-brightgreen" alt="tests">
@@ -72,7 +72,7 @@ longhorizon_close   id note                 # 关闭必须写理由
 
 - **注入去重**：键 = 会话 + 小时 + 内容指纹。`agent/pre-step` 是每 step 触发的，
   去重坏掉的后果是刷屏——而刷屏的读数会被无视，与不注入等价甚至更糟。
-- **压缩会删掉注入**：最迟一小时内补上；期间由压缩块的 Pending Jobs 段兜底。
+- **成功压缩后重注（v0.1.1）**：`compaction/summary` 换掉上下文 ⇒ 清本会话去重键，下一 `agent/pre-step` 立即重注一次；失败的 `compaction/end{error}` 不清，别的会话不受影响。跨小时重注退为兜底。
 - **不判断「该不该做」**：本插件只送读数，不排序、不推荐、不自动执行。
 - **写路径绝不退化**：严格读 + 原子写 + 留痕；台账损坏时**拒绝写**而不是以空台账继续
   （否则一次写入会把整本覆盖成「只有刚写的那条」）。读路径可宽松——「降级」是一个选择，不是默认。

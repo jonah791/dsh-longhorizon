@@ -107,6 +107,26 @@ test('跨小时 ⇒ 重注入（读数新鲜）', async () => {
   assert.equal(second.messages.length, 1)
 })
 
+test('成功压缩 ⇒ 清本会话去重键并在下一 pre-step 重注一次；失败压缩与别会话不清', async () => {
+  const ctx = fakeCtx()
+  installInject(ctx, { loadLedger: () => ledgerWith(1), now: () => T0 })
+  const emit = async (name, ...args) => {
+    for (const h of ctx.handlers.filter((x) => x.event === name)) await h.fn(...args)
+  }
+  assert.equal((await step(ctx, SID)).messages.length, 1, '首步注入')
+  assert.equal((await step(ctx, SID)).messages.length, 0, '同小时同内容去重')
+
+  await emit('session/event', { id: SID }, { type: 'compaction/end', data: { error: '压缩失败' } })
+  assert.equal((await step(ctx, SID)).messages.length, 0, '失败压缩没有替换上下文，不得重注')
+
+  await emit('session/event', { id: DERIVED }, { type: 'compaction/summary', data: {} })
+  assert.equal((await step(ctx, SID)).messages.length, 0, '别的会话压缩不得清本会话去重键')
+
+  await emit('session/event', { id: SID }, { type: 'compaction/summary', data: {} })
+  assert.equal((await step(ctx, SID)).messages.length, 1, '成功压缩后下一 pre-step 立即重注一次')
+  assert.equal((await step(ctx, SID)).messages.length, 0, '重注后再次去重')
+})
+
 test('尸体②：裸 uuid 会话（子代理）⇒ 不注入', async () => {
   const ctx = fakeCtx()
   installInject(ctx, { loadLedger: () => ledgerWith(3), now: () => T0 })

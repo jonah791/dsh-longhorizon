@@ -12,7 +12,8 @@
  *   ① 内容变了（我加/关了一条）⇒ 下次 pre-step 立刻带新读数（闭环）
  *   ② 跨小时 ⇒ 重注入（读数新鲜）
  *   ③ 其余不重复
- * 压缩会删掉旧注入 ⇒ 最迟一小时内补上（期间由压缩块的 Pending Jobs 段兜底）。
+ *   ④ 成功压缩（compaction/summary）替换上下文 ⇒ 清本会话去重键，下一 pre-step 立即重注；
+ *      失败压缩不清（同 project-state / task-journal）；跨小时重注只是兜底，不再是第一道补偿。
  */
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
@@ -60,6 +61,11 @@ const SEEN_CAP = 500
  */
 export function installInject(ctx: Context, deps: InjectDeps): void {
   const seen = new Set<string>()
+  ctx.on('session/event', (session: { id?: string }, event: { type?: string }) => {
+    if (event?.type !== 'compaction/summary') return
+    const prefix = String(session?.id ?? '') + '|'
+    for (const key of seen) if (key.startsWith(prefix)) seen.delete(key)
+  })
   // DSH 类型漂移（同 life-core 的处理）：pre-step 事件重载后 TS 无法匹配监听器签名，
   // 运行时契约未变——用宽松类型绕开重载匹配。
   ctx.on('agent/pre-step', (async (payload: any, next: any) => {
