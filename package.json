@@ -1,6 +1,6 @@
 {
   "name": "dsh-longhorizon",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "长时域未完成项台账 + 每轮一行读数注入（对抗「低进度高剩余」的提前收工）",
   "type": "module",
   "main": "lib/index.js",
