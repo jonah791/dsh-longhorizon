@@ -45,10 +45,10 @@ function ledgerWith(n) {
 }
 
 /** 触发一次 pre-step（返回 decision） */
-async function step(ctx, sessionId, decision = { kind: 'enter', messages: [] }) {
+async function step(ctx, sessionId, decision = { kind: 'enter', messages: [] }, session = { id: sessionId }) {
   const h = ctx.handlers.find((x) => x.event === 'agent/pre-step')
   assert.ok(h, '应已注册 agent/pre-step')
-  return h.fn({ agent: { session: { id: sessionId } } }, async () => decision)
+  return h.fn({ agent: { session } }, async () => decision)
 }
 
 test('isUserSession：人类会话（session-<uuid>）判真，裸 uuid 判假（判据双向）', () => {
@@ -125,6 +125,29 @@ test('成功压缩 ⇒ 清本会话去重键并在下一 pre-step 重注一次�
   await emit('session/event', { id: SID }, { type: 'compaction/summary', data: {} })
   assert.equal((await step(ctx, SID)).messages.length, 1, '成功压缩后下一 pre-step 立即重注一次')
   assert.equal((await step(ctx, SID)).messages.length, 0, '重注后再次去重')
+})
+
+test('压力压缩保留尾部且旧注入仍可见 ⇒ 不重复重注；真正被替换掉才重注一次', async () => {
+  const ctx = fakeCtx()
+  installInject(ctx, { loadLedger: () => ledgerWith(1), now: () => T0 })
+  const emit = async (name, ...args) => {
+    for (const h of ctx.handlers.filter((x) => x.event === name)) await h.fn(...args)
+  }
+  const visible = []
+  const session = { id: SID, deriveMessages: () => visible }
+  const first = await step(ctx, SID, undefined, session)
+  assert.equal(first.messages.length, 1)
+  visible.push(first.messages[0])
+
+  await emit('session/event', { id: SID }, { type: 'compaction/summary', data: {} })
+  assert.equal((await step(ctx, SID, undefined, session)).messages.length, 0, '旧注入仍在可见尾部，重注会造成重复一条')
+
+  visible.length = 0
+  await emit('session/event', { id: SID }, { type: 'compaction/summary', data: {} })
+  const replay = await step(ctx, SID, undefined, session)
+  assert.equal(replay.messages.length, 1, '旧注入已被替换出表层后必须重注')
+  visible.push(replay.messages[0])
+  assert.equal((await step(ctx, SID, undefined, session)).messages.length, 0, '重注后恢复去重')
 })
 
 test('尸体②：裸 uuid 会话（子代理）⇒ 不注入', async () => {
